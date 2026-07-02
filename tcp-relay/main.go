@@ -24,6 +24,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -43,11 +44,25 @@ func loadConfig() config {
 	if port == "" {
 		port = "9001"
 	}
+	// 60s is enough for direct/local connections, but too tight for real
+	// Tor: both peers need to independently build a circuit to this
+	// hidden service (routinely tens of seconds, more under network
+	// stress), on top of whatever time the container already spent
+	// pre-warmed in the pool before being claimed. 180s gives realistic
+	// Tor connections room without leaving abandoned containers running
+	// indefinitely. Configurable via RELAY_ACCEPT_TIMEOUT_SECONDS for
+	// deployments that need to tune it further.
+	acceptTimeout := 180 * time.Second
+	if v := os.Getenv("RELAY_ACCEPT_TIMEOUT_SECONDS"); v != "" {
+		if secs, err := strconv.Atoi(v); err == nil && secs > 0 {
+			acceptTimeout = time.Duration(secs) * time.Second
+		}
+	}
 	return config{
 		port:           port,
-		acceptTimeout:  60 * time.Second,  // if peer 2 doesn't arrive in 60s, abort
-		maxSessionTime: 4 * time.Hour,     // hard cap per session
-		tokenPrefix:    "tzr_",            // tokens must start with this prefix
+		acceptTimeout:  acceptTimeout,
+		maxSessionTime: 4 * time.Hour, // hard cap per session
+		tokenPrefix:    "tzr_",        // tokens must start with this prefix
 	}
 }
 
@@ -89,12 +104,18 @@ func main() {
 
 // runRelay accepts exactly 2 connections and bridges them, then returns.
 func runRelay(ctx context.Context, ln net.Listener, cfg config) error {
-	// Set a deadline so the listener doesn't wait forever for the second peer.
-	deadline := time.Now().Add(cfg.acceptTimeout)
+	dl, hasDeadline := ln.(interface{ SetDeadline(time.Time) error })
 
 	// ── Accept peer A ──
-	if dl, ok := ln.(interface{ SetDeadline(time.Time) error }); ok {
-		_ = dl.SetDeadline(deadline)
+	// Each peer gets its own full acceptTimeout window, not a single budget
+	// shared between both. Over Tor, the two peers independently build a
+	// circuit to this same hidden service; if the deadline weren't reset
+	// after peer A connects, a slow (but still legitimate) circuit for
+	// peer B could arrive after the shared deadline already expired,
+	// causing the relay to tear down BOTH connections even though peer A
+	// was already connected and waiting.
+	if hasDeadline {
+		_ = dl.SetDeadline(time.Now().Add(cfg.acceptTimeout))
 	}
 	connA, err := acceptWithToken(ln, cfg.tokenPrefix)
 	if err != nil {
@@ -104,6 +125,9 @@ func runRelay(ctx context.Context, ln net.Listener, cfg config) error {
 	log.Printf("[relay] peer A connected from %s", sanitizeAddr(connA.RemoteAddr().String()))
 
 	// ── Accept peer B ──
+	if hasDeadline {
+		_ = dl.SetDeadline(time.Now().Add(cfg.acceptTimeout))
+	}
 	connB, err := acceptWithToken(ln, cfg.tokenPrefix)
 	if err != nil {
 		return fmt.Errorf("accepting peer B: %w", err)
@@ -170,7 +194,7 @@ func bridge(ctx context.Context, connA, connB net.Conn, maxDuration time.Duratio
 	go func() {
 		_, err := io.Copy(connB, connA)
 		copyErr <- err
-		connB.CloseWrite() // signal EOF to B
+		closeWrite(connB) // signal EOF to B
 		done <- struct{}{}
 	}()
 
@@ -178,7 +202,7 @@ func bridge(ctx context.Context, connA, connB net.Conn, maxDuration time.Duratio
 	go func() {
 		_, err := io.Copy(connA, connB)
 		copyErr <- err
-		connA.CloseWrite() // signal EOF to A
+		closeWrite(connA) // signal EOF to A
 		done <- struct{}{}
 	}()
 
@@ -197,6 +221,20 @@ func bridge(ctx context.Context, connA, connB net.Conn, maxDuration time.Duratio
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
+
+// closeWrite half-closes the write side of conn if it supports it (e.g. TCP),
+// signaling EOF to the peer without tearing down the read side. Falls back to
+// a full close for connection types that don't support half-close.
+func closeWrite(conn net.Conn) {
+	type writeCloser interface {
+		CloseWrite() error
+	}
+	if wc, ok := conn.(writeCloser); ok {
+		_ = wc.CloseWrite()
+		return
+	}
+	_ = conn.Close()
+}
 
 // sanitizeAddr removes the port from an address for minimal logging.
 // We log as little as possible to protect anonymity.

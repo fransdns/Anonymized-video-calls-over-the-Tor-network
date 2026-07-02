@@ -28,15 +28,19 @@ networks:
     driver: bridge
     ipam:
       config:
-        - subnet: 172.20.0.0/24
+        - subnet: 10.89.0.0/24
 
   # Relay containers are attached to this network by the orchestrator.
   # Defined here so it exists before any relay containers are spawned.
+  # `name` pins the actual Docker network name (the orchestrator looks up
+  # "tor-zoom-relay" by name via the Docker API), overriding Compose's
+  # default project-name prefixing.
   tor-zoom-relay:
+    name: tor-zoom-relay
     driver: bridge
     ipam:
       config:
-        - subnet: 172.21.0.0/24
+        - subnet: 10.89.1.0/24
 
 # ─── Volumes ─────────────────────────────────────────────────────────────────
 volumes:
@@ -53,6 +57,7 @@ services:
     image: redis:7.2-alpine
     container_name: tor-zoom-redis
     restart: unless-stopped
+    user: "999:1000"
     networks:
       - control-plane
 
@@ -99,8 +104,8 @@ services:
   # ── 2. Manager (Signaling Server + Docker Orchestrator) ────────────────────
   manager:
     build:
-      context: ./manager
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: manager/Dockerfile
     container_name: tor-zoom-manager
     restart: unless-stopped
     networks:
@@ -126,12 +131,18 @@ services:
       # Room Orchestrator
       RELAY_IMAGE: "tor-zoom/tcp-relay:latest"
       RELAY_DOCKERFILE_PATH: "/app/tcp-relay"
+      ONION_ADDRESS_POOL: "${ONION_ADDRESS_POOL:-}"
 
     volumes:
       # ⚠️  CRITICAL: Mount the Docker socket so the manager can orchestrate
       # relay containers. The manager runs as a non-root user but needs
       # access to the socket — ensure the socket group is set correctly.
-      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+
+    # The socket is owned by root:root on the host. The manager's non-root
+    # user needs the root group to read/write it.
+    group_add:
+      - "0"
 
     # The manager is not exposed to the host directly.
     # Nginx proxies to it on the internal control-plane network.
@@ -195,9 +206,13 @@ services:
     cap_drop:
       - ALL
     cap_add:
-      # nginx needs NET_BIND_SERVICE only if binding to port < 1024 on host.
-      # Since we bind to 8888 (>1024), no extra caps needed.
-      []
+      # The nginx master process starts as root (default entrypoint behavior)
+      # to chown /var/cache/nginx/* (CHOWN) and then drop worker processes to
+      # the unprivileged `nginx` user per the `user nginx;` directive
+      # (SETUID/SETGID). Without these, the container fails to start.
+      - CHOWN
+      - SETUID
+      - SETGID
 
     deploy:
       resources:

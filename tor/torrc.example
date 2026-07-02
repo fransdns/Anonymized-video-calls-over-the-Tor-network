@@ -24,6 +24,14 @@ HiddenServicePoWQueueBurst 2500
 # IMPORTANT: The Manager's OnionAddressPool config must list these addresses
 # in the same order as the port range (19001, 19002, ...).
 #
+# IMPORTANT (virtual port): the HiddenServicePort VIRTUAL port must match the
+# host port the Manager advertises in ROOM_ASSIGNED (the assigned host port,
+# 19001..). The client connects to onion:<port> using that same <port>, so if
+# the virtual port were different (e.g. 9001, the relay container's internal
+# port) the .onion would reply "Connection refused by destination host".
+# Therefore: virtual port == host port (both 1900N), forwarding to the same
+# host port, which Docker maps to the container's internal 9001.
+#
 # After running `tor -f torrc`, read each address with:
 #   cat /var/lib/tor/torzoom-relay-19001/hostname
 #   cat /var/lib/tor/torzoom-relay-19002/hostname
@@ -31,19 +39,19 @@ HiddenServicePoWQueueBurst 2500
 # Then set ONION_ADDRESS_POOL in your deployment config.
 
 HiddenServiceDir /var/lib/tor/torzoom-relay-19001/
-HiddenServicePort 9001 127.0.0.1:19001
+HiddenServicePort 19001 127.0.0.1:19001
 
 HiddenServiceDir /var/lib/tor/torzoom-relay-19002/
-HiddenServicePort 9001 127.0.0.1:19002
+HiddenServicePort 19002 127.0.0.1:19002
 
 HiddenServiceDir /var/lib/tor/torzoom-relay-19003/
-HiddenServicePort 9001 127.0.0.1:19003
+HiddenServicePort 19003 127.0.0.1:19003
 
 HiddenServiceDir /var/lib/tor/torzoom-relay-19004/
-HiddenServicePort 9001 127.0.0.1:19004
+HiddenServicePort 19004 127.0.0.1:19004
 
 HiddenServiceDir /var/lib/tor/torzoom-relay-19005/
-HiddenServicePort 9001 127.0.0.1:19005
+HiddenServicePort 19005 127.0.0.1:19005
 
 # ... Add one block per relay slot up to port 19100 ...
 
