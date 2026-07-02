@@ -76,30 +76,6 @@ func (r *Registry) IsOnline(ctx context.Context, userID string) (bool, error) {
 	return r.redis.IsOnline(ctx, userID)
 }
 
-// ─── Message Delivery ────────────────────────────────────────────────────────
-
-// DeliverOrPublish sends a message to a user.
-// If the user is connected locally, it writes directly to the WebSocket.
-// If not, it publishes to Redis pub/sub for another manager instance to pick up.
-func (r *Registry) DeliverOrPublish(ctx context.Context, userID, msgType string, payload any) error {
-	conn := r.GetLocal(userID)
-	if conn != nil {
-		// Fast path: user is on this instance.
-		return conn.SendMessage(msgType, payload)
-	}
-	// Slow path: publish to Redis for cross-instance delivery.
-	import_json_marshal := func(v any) ([]byte, error) {
-		// avoid import cycle — see redis.EventMessage
-		return nil, nil // placeholder; real impl uses encoding/json
-	}
-	_, _ = import_json_marshal(nil) // suppress unused warning (placeholder)
-	// Real implementation:
-	return r.redis.PublishEvent(ctx, userID, rdb.EventMessage{
-		// Type and Payload will be set by the caller;
-		// this is a thin wrapper.
-	})
-}
-
 // LocalCount returns the number of connections on this instance.
 func (r *Registry) LocalCount() int {
 	r.mu.RLock()
