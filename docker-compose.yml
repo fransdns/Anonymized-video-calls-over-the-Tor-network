@@ -131,6 +131,7 @@ services:
       # Room Orchestrator
       RELAY_IMAGE: "tor-zoom/tcp-relay:latest"
       RELAY_DOCKERFILE_PATH: "/app/tcp-relay"
+      ONION_ADDRESS_POOL: "${ONION_ADDRESS_POOL:-}"
 
     volumes:
       # ⚠️  CRITICAL: Mount the Docker socket so the manager can orchestrate
