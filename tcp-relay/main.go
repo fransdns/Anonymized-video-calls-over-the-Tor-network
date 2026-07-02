@@ -170,7 +170,7 @@ func bridge(ctx context.Context, connA, connB net.Conn, maxDuration time.Duratio
 	go func() {
 		_, err := io.Copy(connB, connA)
 		copyErr <- err
-		connB.CloseWrite() // signal EOF to B
+		closeWrite(connB) // signal EOF to B
 		done <- struct{}{}
 	}()
 
@@ -178,7 +178,7 @@ func bridge(ctx context.Context, connA, connB net.Conn, maxDuration time.Duratio
 	go func() {
 		_, err := io.Copy(connA, connB)
 		copyErr <- err
-		connA.CloseWrite() // signal EOF to A
+		closeWrite(connA) // signal EOF to A
 		done <- struct{}{}
 	}()
 
@@ -197,6 +197,20 @@ func bridge(ctx context.Context, connA, connB net.Conn, maxDuration time.Duratio
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
+
+// closeWrite half-closes the write side of conn if it supports it (e.g. TCP),
+// signaling EOF to the peer without tearing down the read side. Falls back to
+// a full close for connection types that don't support half-close.
+func closeWrite(conn net.Conn) {
+	type writeCloser interface {
+		CloseWrite() error
+	}
+	if wc, ok := conn.(writeCloser); ok {
+		_ = wc.CloseWrite()
+		return
+	}
+	_ = conn.Close()
+}
 
 // sanitizeAddr removes the port from an address for minimal logging.
 // We log as little as possible to protect anonymity.
