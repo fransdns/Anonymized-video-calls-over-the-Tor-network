@@ -17,6 +17,7 @@ import (
 	"github.com/docker/docker/api/types/filters"
 	dockerimage "github.com/docker/docker/api/types/image"
 	"github.com/docker/docker/client"
+	"github.com/docker/docker/pkg/archive"
 	"github.com/docker/go-connections/nat"
 	rdb "tor-zoom/manager/internal/redis"
 )
@@ -477,20 +478,12 @@ func shortID() string {
 }
 
 // createBuildContext creates a tar reader from a directory for Docker image builds.
-// This is a simplified implementation; production code should use
-// github.com/docker/docker/pkg/archive.
 func createBuildContext(contextPath string) (io.ReadCloser, error) {
-	// Import cycle avoidance: use the archive package from moby.
-	// Real implementation:
-	// return archive.TarWithOptions(contextPath, &archive.TarOptions{})
-	//
-	// For now, return a placeholder that indicates the function signature.
-	// The actual build uses the Docker SDK's ImageBuild which handles this.
-	f, err := os.Open(contextPath)
+	tar, err := archive.TarWithOptions(contextPath, &archive.TarOptions{})
 	if err != nil {
-		return nil, fmt.Errorf("opening build context: %w", err)
+		return nil, fmt.Errorf("tarring build context: %w", err)
 	}
-	return f, nil
+	return tar, nil
 }
 
 // Cleanup removes all managed containers (called on orchestrator shutdown).
