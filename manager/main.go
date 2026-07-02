@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -58,9 +59,27 @@ func loadConfig() appConfig {
 		RelayImage:          getEnv("RELAY_IMAGE", "tor-zoom/tcp-relay:latest"),
 		RelayDockerfilePath: getEnv("RELAY_DOCKERFILE_PATH", "/app/tcp-relay"),
 		PoolMinSize:         3,
+		OnionAddressPool:    parseOnionAddressPool(getEnv("ONION_ADDRESS_POOL", "")),
 		PortRangeStart:      19001,
 		PortRangeEnd:        19100,
 	}
+}
+
+// parseOnionAddressPool parses a comma-separated list of .onion addresses,
+// ordered to match PortRangeStart..PortRangeEnd (first address maps to
+// PortRangeStart, second to PortRangeStart+1, and so on).
+func parseOnionAddressPool(raw string) []string {
+	if raw == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	pool := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if addr := strings.TrimSpace(p); addr != "" {
+			pool = append(pool, addr)
+		}
+	}
+	return pool
 }
 
 // ─── Main ────────────────────────────────────────────────────────────────────
