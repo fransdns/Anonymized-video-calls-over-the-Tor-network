@@ -174,6 +174,88 @@ Los logs mostrarán:
 
 ---
 
+## Despliegue en Windows (PowerShell)
+
+Los comandos de `docker compose` son idénticos en Windows. Lo único que cambia es cómo se generan secretos y cómo se corre Tor, ya que Windows no tiene `systemctl` ni rutas `/var/lib/tor`.
+
+### Requisitos previos
+- **Docker Desktop** para Windows, con el backend **WSL2** habilitado (incluye `docker compose`).
+- **Git for Windows** (trae Git Bash, útil si prefieres usar `openssl`, `cat`, etc.).
+- **Tor Expert Bundle** para Windows: https://www.torproject.org/download/tor/ (provee `tor.exe`).
+- PowerShell 5.1+ (o Windows Terminal con PowerShell 7).
+
+### 1. Clonar el repo y preparar secretos
+```powershell
+git clone <url-del-repo> tor-zoom
+cd tor-zoom
+Copy-Item .env.example .env
+notepad .env
+```
+
+Generar los secretos sin `openssl` (PowerShell nativo):
+```powershell
+# JWT_SECRET (32 bytes en hex)
+-join ((1..32) | ForEach-Object { '{0:x2}' -f (Get-Random -Max 256) })
+
+# REDIS_PASSWORD (16 bytes en hex)
+-join ((1..16) | ForEach-Object { '{0:x2}' -f (Get-Random -Max 256) })
+```
+Pega los valores generados en `JWT_SECRET` y `REDIS_PASSWORD` dentro de `.env`.
+
+> Alternativa: si tienes Git Bash o WSL instalado, puedes usar `openssl rand -hex 32` igual que en Linux.
+
+### 2. Configurar Tor en el HOST (Windows)
+Windows no usa `systemctl`; `tor.exe` se ejecuta directo o se instala como servicio.
+
+```powershell
+# 1. Descomprime el Tor Expert Bundle en, por ejemplo, C:\Tor
+# 2. Crea C:\Tor\torrc basándote en tor/torrc.example
+#    (usa rutas estilo Windows con "/", ej: HiddenServiceDir C:/Tor/data/torzoom-signaling/)
+
+cd C:\Tor
+
+# Probar en primer plano:
+.\tor.exe -f torrc
+
+# O instalarlo como servicio de Windows para dejarlo corriendo en segundo plano:
+.\tor.exe --service install -options -f "C:\Tor\torrc"
+Start-Service tor
+```
+
+Leer las direcciones `.onion` generadas:
+```powershell
+Get-Content "C:\Tor\data\torzoom-signaling\hostname"
+Get-Content "C:\Tor\data\torzoom-relay-19001\hostname"
+```
+
+> Alternativa más simple: instala Tor dentro de **WSL2** (`sudo apt install tor`) y sigue los pasos de la sección [Despliegue](#despliegue) tal cual, ya que ahí sí tienes `systemctl` y rutas `/var/lib/tor`.
+
+### 3. Configurar las direcciones onion en el Manager
+Igual que en Linux: agrega en `.env`
+```
+ONION_ADDRESS_POOL=relay1abc.onion,relay2def.onion,relay3ghi.onion,...
+```
+
+### 4. Levantar la infraestructura
+```powershell
+# Primera vez: construir imágenes
+docker compose build
+
+# Levantar servicios fijos
+docker compose up -d
+
+# Verificar salud
+docker compose ps
+docker compose logs -f manager
+```
+
+### 5. Detener todo
+```powershell
+docker compose down
+```
+
+---
+
 ## Seguridad
 
 | Medida | Implementación |
