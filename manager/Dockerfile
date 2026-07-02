@@ -1,5 +1,5 @@
 # ─── Stage 1: Build ──────────────────────────────────────────────────────────
-FROM golang:1.22-alpine AS builder
+FROM golang:1.25-alpine AS builder
 
 # Install git for go mod download.
 RUN apk add --no-cache git ca-certificates
@@ -7,13 +7,13 @@ RUN apk add --no-cache git ca-certificates
 WORKDIR /app
 
 # Copy module files first (better layer caching).
-COPY go.mod go.sum* ./
+COPY manager/go.mod manager/go.sum ./
 
-# Download dependencies. go.sum may not exist on first build.
-RUN go mod download 2>/dev/null || true
+# Download dependencies.
+RUN go mod download
 
 # Copy source code.
-COPY . .
+COPY manager/ .
 
 # Build the static binary.
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
