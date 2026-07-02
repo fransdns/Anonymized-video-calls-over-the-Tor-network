@@ -1,0 +1,60 @@
+# ─── torrc — Reference Tor Configuration for TorZoom ────────────────────────
+#
+# This file is a REFERENCE. Place on the SERVER HOST (not inside Docker).
+# Tor runs on the host and forwards traffic into the Nginx container.
+#
+# 1. SIGNALING SERVER (.onion — fixed, public address)
+#    This is the address users share to find each other on TorZoom.
+#    It maps to the Nginx container (port 8888 on localhost).
+
+HiddenServiceDir /var/lib/tor/torzoom-signaling/
+HiddenServicePort 80 127.0.0.1:8888
+# Enable Tor PoW (Proof of Work) to mitigate DDoS on the .onion address.
+# Requires Tor >= 0.4.8
+HiddenServicePoWDefensesEnabled 1
+HiddenServicePoWQueueRate 250
+HiddenServicePoWQueueBurst 2500
+
+# ─── 2. RELAY CONTAINERS (.onion — dynamic, one per port in relay pool) ──────
+#
+# Each TCP relay container gets its own .onion address.
+# Pre-configure one HiddenService block per relay slot.
+# The relay containers bind to 127.0.0.1:19001–19100 on the host.
+#
+# IMPORTANT: The Manager's OnionAddressPool config must list these addresses
+# in the same order as the port range (19001, 19002, ...).
+#
+# After running `tor -f torrc`, read each address with:
+#   cat /var/lib/tor/torzoom-relay-19001/hostname
+#   cat /var/lib/tor/torzoom-relay-19002/hostname
+#   ... etc.
+# Then set ONION_ADDRESS_POOL in your deployment config.
+
+HiddenServiceDir /var/lib/tor/torzoom-relay-19001/
+HiddenServicePort 9001 127.0.0.1:19001
+
+HiddenServiceDir /var/lib/tor/torzoom-relay-19002/
+HiddenServicePort 9001 127.0.0.1:19002
+
+HiddenServiceDir /var/lib/tor/torzoom-relay-19003/
+HiddenServicePort 9001 127.0.0.1:19003
+
+HiddenServiceDir /var/lib/tor/torzoom-relay-19004/
+HiddenServicePort 9001 127.0.0.1:19004
+
+HiddenServiceDir /var/lib/tor/torzoom-relay-19005/
+HiddenServicePort 9001 127.0.0.1:19005
+
+# ... Add one block per relay slot up to port 19100 ...
+
+# ─── General Tor Settings ────────────────────────────────────────────────────
+
+# Logging — minimal for privacy.
+Log notice file /var/log/tor/notices.log
+
+# Enforce Tor v3 onion addresses only.
+HiddenServiceVersion 3
+
+# Optional: Increase HSLayer2Guards and HSLayer3Guards for relay containers
+# to reduce circuit correlation attacks.
+# HiddenServiceNumIntroductionPoints 10
