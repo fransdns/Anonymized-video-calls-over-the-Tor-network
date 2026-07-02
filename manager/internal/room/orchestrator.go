@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -223,6 +224,8 @@ func (o *Orchestrator) poolMaintainer(ctx context.Context) {
 
 // refillPool ensures the pool has at least PoolMinSize containers.
 func (o *Orchestrator) refillPool(ctx context.Context) {
+	o.pruneDeadPoolEntries(ctx)
+
 	size, err := o.redis.PoolSize(ctx)
 	if err != nil {
 		o.log.Warn("pool size check failed", "err", err)
@@ -250,14 +253,86 @@ func (o *Orchestrator) refillPool(ctx context.Context) {
 	}
 }
 
+// pruneDeadPoolEntries drains the pool and pushes back only the entries
+// whose container is still actually running.
+//
+// The tcp-relay process self-terminates (exit 0) if nobody connects both
+// peers within its accept timeout (tcp-relay/main.go's acceptTimeout,
+// currently 60s). Without this pruning, refillPool's size check
+// (tz:pool:available LLEN) keeps counting those dead entries as "available",
+// so the pool never gets topped up and a real call can be handed a
+// container_id that no longer exists.
+func (o *Orchestrator) pruneDeadPoolEntries(ctx context.Context) {
+	var live []rdb.PoolEntry
+	for {
+		entry, err := o.redis.ClaimFromPool(ctx)
+		if err != nil || entry == nil {
+			break
+		}
+		if o.isContainerRunning(ctx, entry.ContainerID) {
+			live = append(live, *entry)
+			continue
+		}
+		o.log.Warn("pruning dead pool container", "container_id", shortenID(entry.ContainerID))
+		_ = o.stopAndRemoveContainer(ctx, entry.ContainerID)
+		o.portMu.Lock()
+		delete(o.usedPorts, entry.Port)
+		o.portMu.Unlock()
+	}
+	for _, entry := range live {
+		if err := o.redis.PushToPool(ctx, entry); err != nil {
+			o.log.Error("failed to restore live pool container", "err", err)
+		}
+	}
+}
+
+// isContainerRunning checks the container's live state via the Docker API
+// rather than trusting the pool entry's mere presence in Redis.
+func (o *Orchestrator) isContainerRunning(ctx context.Context, containerID string) bool {
+	inspect, err := o.docker.ContainerInspect(ctx, containerID)
+	return err == nil && inspect.State != nil && inspect.State.Running
+}
+
+func shortenID(id string) string {
+	if len(id) > 12 {
+		return id[:12]
+	}
+	return id
+}
+
 // ─── Room Assignment ─────────────────────────────────────────────────────────
+
+// claimLiveFromPool pops entries off the pool until it finds one whose
+// container is still actually running, discarding any stale entries along
+// the way. Returns nil, nil if the pool has no live entries left.
+func (o *Orchestrator) claimLiveFromPool(ctx context.Context) (*rdb.PoolEntry, error) {
+	for {
+		entry, err := o.redis.ClaimFromPool(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if entry == nil {
+			return nil, nil // pool exhausted
+		}
+		if o.isContainerRunning(ctx, entry.ContainerID) {
+			return entry, nil
+		}
+		o.log.Warn("discarding dead pool container at assignment time",
+			"container_id", shortenID(entry.ContainerID))
+		_ = o.stopAndRemoveContainer(ctx, entry.ContainerID)
+		o.portMu.Lock()
+		delete(o.usedPorts, entry.Port)
+		o.portMu.Unlock()
+	}
+}
 
 // AssignRoom claims a pre-warmed container from the pool (or spawns one
 // on-demand if the pool is empty) and generates single-use tokens for both
 // call participants.
 func (o *Orchestrator) AssignRoom(ctx context.Context, callID string) (*RoomInfo, error) {
-	// Try the pool first (O(1), atomic).
-	entry, err := o.redis.ClaimFromPool(ctx)
+	// Try the pool first, skipping any entries left behind by relays that
+	// already exited their accept timeout (see pruneDeadPoolEntries).
+	entry, err := o.claimLiveFromPool(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("claiming from pool: %w", err)
 	}
@@ -322,8 +397,40 @@ func (o *Orchestrator) ReleaseRoom(ctx context.Context, callID, containerID stri
 
 // ─── Container Lifecycle ─────────────────────────────────────────────────────
 
-// spawnRelayContainer creates, starts, and returns a ready TCP relay container.
+// spawnRelayContainer creates, starts, and returns a ready TCP relay
+// container. Retries with a different port if the chosen one turns out to
+// already be bound by something outside the orchestrator's own tracking --
+// e.g. a relay container left running from a previous manager process that
+// hadn't finished shutting down yet (usedPorts is purely in-memory and gets
+// reset to empty on every restart, so it doesn't know about ports already
+// held by containers from a prior process lifetime).
 func (o *Orchestrator) spawnRelayContainer(ctx context.Context, callID string) (*rdb.PoolEntry, error) {
+	const maxPortConflictRetries = 5
+	var lastErr error
+	for attempt := 0; attempt <= maxPortConflictRetries; attempt++ {
+		entry, err := o.trySpawnRelayContainer(ctx, callID)
+		if err == nil {
+			return entry, nil
+		}
+		lastErr = err
+		if !isPortConflictErr(err) {
+			return nil, err
+		}
+		o.log.Warn("relay port already bound outside orchestrator tracking, retrying with a different port", "err", err)
+	}
+	return nil, lastErr
+}
+
+// isPortConflictErr reports whether err is Docker's "port is already
+// allocated" failure, as opposed to any other reason ContainerStart might
+// fail (missing image, resource limits, etc).
+func isPortConflictErr(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "port is already allocated")
+}
+
+// trySpawnRelayContainer does a single attempt at creating and starting a
+// TCP relay container on a freshly allocated port.
+func (o *Orchestrator) trySpawnRelayContainer(ctx context.Context, callID string) (*rdb.PoolEntry, error) {
 	port, err := o.allocatePort()
 	if err != nil {
 		return nil, err
@@ -388,9 +495,16 @@ func (o *Orchestrator) spawnRelayContainer(ctx context.Context, callID string) (
 	// Start the container.
 	if err := o.docker.ContainerStart(ctx, resp.ID, container.StartOptions{}); err != nil {
 		_ = o.docker.ContainerRemove(ctx, resp.ID, container.RemoveOptions{Force: true})
-		o.portMu.Lock()
-		delete(o.usedPorts, port)
-		o.portMu.Unlock()
+		// On a genuine port conflict, something outside our tracking is
+		// really holding that port -- keep it marked used so the retry in
+		// spawnRelayContainer picks a different one instead of looping on
+		// the same port forever. For any other failure reason, the port
+		// truly is free again.
+		if !isPortConflictErr(err) {
+			o.portMu.Lock()
+			delete(o.usedPorts, port)
+			o.portMu.Unlock()
+		}
 		return nil, fmt.Errorf("starting container: %w", err)
 	}
 
